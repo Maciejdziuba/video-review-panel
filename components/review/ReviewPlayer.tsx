@@ -17,10 +17,14 @@ import type {
   ReviewVersion,
   rpcContract,
 } from "../../server";
-import { formatRange, formatShortTime, formatTimecode } from "../../shared/types";
+import {
+  formatDisplayTime,
+  formatMmSs,
+  formatRange,
+  type TimeDisplayMode,
+} from "../../shared/types";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import {
   ANNOTATION_COLORS,
@@ -71,6 +75,7 @@ function parseManualTimecode(raw: string): number | null {
 }
 
 const SPEEDS = [0.5, 1, 1.5, 2] as const;
+const TIME_MODES: TimeDisplayMode[] = ["mmss", "seconds", "timecode"];
 
 export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
   const rpc = useRpc<typeof rpcContract>();
@@ -83,37 +88,40 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
   const [compareVersionId, setCompareVersionId] = useState<string | null>(null);
   const [compareSplit, setCompareSplit] = useState(50);
 
-  // Playback state
+  // Playback & DOM refs
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const compareVideoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const commentInputRef = useRef<HTMLInputElement | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
+  const pendingSeekRef = useRef<number | null>(null);
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [speedIdx, setSpeedIdx] = useState(1);
   const [muted, setMuted] = useState(false);
+  const [timeMode, setTimeMode] = useState<TimeDisplayMode>("mmss");
   const [loopRange, setLoopRange] = useState<{ start: number; end: number } | null>(null);
   const [videoRect, setVideoRect] = useState<BoxRect>({ left: 0, top: 0, width: 0, height: 0 });
   const [hoverTime, setHoverTime] = useState<{ sec: number; pct: number } | null>(null);
 
   // Comment & drawing state
+  const [drawBarOpen, setDrawBarOpen] = useState(false);
   const [tool, setTool] = useState<DrawTool>("cursor");
   const [color, setColor] = useState<string>(ANNOTATION_COLORS[0].value);
   const [draftStrokes, setDraftStrokes] = useState<DrawingStroke[]>([]);
+  const [drawnAtTime, setDrawnAtTime] = useState<number | null>(null);
   const [activeStroke, setActiveStroke] = useState<DrawingStroke | null>(null);
   const [draftText, setDraftText] = useState("");
   const [draftTag, setDraftTag] = useState<CommentTag>("fix");
-  const [lockedTime, setLockedTime] = useState<number | null>(null);
+  const [rangeStart, setRangeStart] = useState<number | null>(null);
   const [rangeEnd, setRangeEnd] = useState<number | null>(null);
-  const [manualTimeInput, setManualTimeInput] = useState("0:00.0");
+  const [manualTimeInput, setManualTimeInput] = useState("00:00");
   const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [hyperframesDrawMode, setHyperframesDrawMode] = useState(false);
 
   const loadReview = useCallback(async () => {
     try {
@@ -176,7 +184,6 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     [versionComments, selectedCommentId],
   );
 
-  // Compute exact rendered video frame box inside the stage so canvas drawings align pixel-perfectly.
   const updateVideoRect = useCallback(() => {
     const stage = stageRef.current;
     if (!stage) return;
@@ -198,10 +205,17 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     return () => obs.disconnect();
   }, [updateVideoRect, activeVersion?.id, compareVersion?.id]);
 
-  // Strokes visible on canvas: active draft strokes, OR selected comment's strokes when near its timestamp.
+  // Show draft strokes only on the frame where they were drawn (just like Frame.io),
+  // or show the selected comment's strokes when near its timestamp.
   const displayedStrokes = useMemo(() => {
-    if (draftStrokes.length > 0 || activeStroke) {
-      return activeStroke ? [...draftStrokes, activeStroke] : draftStrokes;
+    if (activeStroke) {
+      return [...draftStrokes, activeStroke];
+    }
+    if (draftStrokes.length > 0) {
+      if (isHyperframes || drawnAtTime === null || Math.abs(currentTime - drawnAtTime) <= 0.15) {
+        return draftStrokes;
+      }
+      return [];
     }
     if (selectedComment && selectedComment.drawings.length > 0) {
       const withinPoint = Math.abs(currentTime - selectedComment.timestampSec) <= 0.4;
@@ -214,9 +228,8 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
       }
     }
     return [];
-  }, [draftStrokes, activeStroke, selectedComment, currentTime, isHyperframes]);
+  }, [draftStrokes, activeStroke, drawnAtTime, selectedComment, currentTime, isHyperframes]);
 
-  // Repaint drawing overlay canvas whenever strokes or video box size change.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -248,8 +261,6 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     const vid = videoRef.current;
     if (!vid) return;
     if (vid.paused) {
-      setLockedTime(null);
-      setRangeEnd(null);
       void vid.play();
       if (compareVideoRef.current) {
         compareVideoRef.current.currentTime = vid.currentTime;
@@ -264,7 +275,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     (sec: number) => {
       const clamped = Math.max(0, duration > 0 ? Math.min(duration, sec) : sec);
       setCurrentTime(clamped);
-      setManualTimeInput(formatShortTime(clamped));
+      setManualTimeInput(formatMmSs(clamped));
       const vid = videoRef.current;
       if (vid) vid.currentTime = clamped;
       const cmp = compareVideoRef.current;
@@ -282,14 +293,13 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     [pauseVideo, currentTime, seekTo, fps],
   );
 
-  // Sync compare video rate & mute
   useEffect(() => {
     const rate = SPEEDS[speedIdx];
     if (videoRef.current) videoRef.current.playbackRate = rate;
     if (compareVideoRef.current) compareVideoRef.current.playbackRate = rate;
   }, [speedIdx, activeVersion?.id, compareVersion?.id]);
 
-  // Smooth RAF playhead tracking while playing + range loop handling
+  // Smooth RAF playhead sync while playing
   useEffect(() => {
     if (!playing) return;
     let rafId = 0;
@@ -310,7 +320,21 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     return () => cancelAnimationFrame(rafId);
   }, [playing, loopRange]);
 
-  // Frame.io-inspired keyboard shortcuts (ignored when typing in inputs)
+  const openDrawBar = useCallback(
+    (initialTool: DrawTool = "circle") => {
+      pauseVideo();
+      setDrawBarOpen(true);
+      setTool(initialTool);
+    },
+    [pauseVideo],
+  );
+
+  const closeDrawBar = useCallback(() => {
+    setDrawBarOpen(false);
+    setTool("cursor");
+  }, []);
+
+  // Frame.io keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -323,15 +347,17 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !isEditable) {
         if (draftStrokes.length > 0) {
           e.preventDefault();
-          setDraftStrokes((prev) => prev.slice(0, -1));
+          setDraftStrokes((prev) => {
+            const next = prev.slice(0, -1);
+            if (next.length === 0) setDrawnAtTime(null);
+            return next;
+          });
         }
         return;
       }
 
       if (isEditable) {
-        if (e.key === "Escape") {
-          target.blur();
-        }
+        if (e.key === "Escape") target.blur();
         return;
       }
 
@@ -355,32 +381,33 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
       } else if (e.key.toLowerCase() === "c") {
         e.preventDefault();
         pauseVideo();
-        setLockedTime(videoRef.current?.currentTime ?? currentTime);
         commentInputRef.current?.focus();
       } else if (e.key.toLowerCase() === "p") {
         e.preventDefault();
-        pauseVideo();
-        setTool((prev) => (prev === "cursor" ? "circle" : "cursor"));
-        if (isHyperframes) setHyperframesDrawMode((v) => !v);
+        if (drawBarOpen) {
+          closeDrawBar();
+        } else {
+          openDrawBar("circle");
+        }
       } else if (e.key.toLowerCase() === "i") {
         e.preventDefault();
         const t = videoRef.current?.currentTime ?? currentTime;
-        setLockedTime(t);
+        setRangeStart(t);
         if (rangeEnd !== null && rangeEnd < t) setRangeEnd(null);
       } else if (e.key.toLowerCase() === "o") {
         e.preventDefault();
         const t = videoRef.current?.currentTime ?? currentTime;
-        const start = lockedTime ?? currentTime;
+        const start = rangeStart ?? currentTime;
         if (t > start) {
-          setLockedTime(start);
+          setRangeStart(start);
           setRangeEnd(t);
         } else {
-          setLockedTime(t);
+          setRangeStart(t);
           setRangeEnd(start);
         }
       } else if (e.key === "Escape") {
-        setTool("cursor");
-        setHyperframesDrawMode(false);
+        closeDrawBar();
+        setRangeStart(null);
         setRangeEnd(null);
         setLoopRange(null);
         setSelectedCommentId(null);
@@ -394,13 +421,15 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     pauseVideo,
     seekTo,
     currentTime,
-    lockedTime,
+    rangeStart,
     rangeEnd,
     draftStrokes.length,
-    isHyperframes,
+    drawBarOpen,
+    openDrawBar,
+    closeDrawBar,
   ]);
 
-  // Canvas pointer drawing handlers (auto-pauses and locks exact timestamp!)
+  // Canvas drawing handlers
   const getNormalizedPoint = (e: ReactPointerEvent<HTMLCanvasElement>): [number, number] => {
     const rect = e.currentTarget.getBoundingClientRect();
     const nx = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0;
@@ -417,7 +446,11 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     e.currentTarget.setPointerCapture(e.pointerId);
     pauseVideo();
     const t = videoRef.current?.currentTime ?? currentTime;
-    if (lockedTime === null) setLockedTime(t);
+    // If the user scrubbed to a different frame and starts drawing there, start fresh on the new frame.
+    if (drawnAtTime !== null && Math.abs(t - drawnAtTime) > 0.15) {
+      setDraftStrokes([]);
+    }
+    setDrawnAtTime(t);
     setSelectedCommentId(null);
     const pt = getNormalizedPoint(e);
     setActiveStroke({
@@ -444,11 +477,10 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     if (!activeStroke) return;
     setDraftStrokes((prev) => [...prev, activeStroke]);
     setActiveStroke(null);
-    // Focus comment input immediately after drawing so typing is effortless.
     setTimeout(() => commentInputRef.current?.focus(), 0);
   };
 
-  // Timeline scrubbing
+  // Timeline scrubbing — ALWAYS updates currentTime in real time (just like Frame.io!).
   const seekFromTimelinePointer = (clientX: number) => {
     const el = timelineRef.current;
     if (!el || duration <= 0) return;
@@ -460,6 +492,11 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
   const handleTimelinePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     setLoopRange(null);
+    // If user scrubs away without drawings, keep range cleared unless explicitly set.
+    if (draftStrokes.length === 0) {
+      setRangeStart(null);
+      setRangeEnd(null);
+    }
     seekFromTimelinePointer(e.clientX);
   };
 
@@ -474,16 +511,20 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     }
   };
 
-  const effectiveTimestamp = isHyperframes
+  // Frame.io behavior: comment timestamp ALWAYS tracks live currentTime when scrubbing,
+  // unless an explicit I/O range or on-frame drawing anchors it.
+  const effectiveStartTime = isHyperframes
     ? parseManualTimecode(manualTimeInput) ?? currentTime
-    : lockedTime ?? currentTime;
+    : draftStrokes.length > 0 && drawnAtTime !== null
+      ? drawnAtTime
+      : rangeStart !== null && rangeEnd !== null
+        ? rangeStart
+        : currentTime;
 
-  const handleCommentFocus = () => {
-    pauseVideo();
-    if (!isHyperframes && lockedTime === null) {
-      setLockedTime(videoRef.current?.currentTime ?? currentTime);
-    }
-  };
+  const effectiveEndTime =
+    !isHyperframes && rangeStart !== null && rangeEnd !== null && rangeEnd > effectiveStartTime + 0.05
+      ? rangeEnd
+      : null;
 
   const handleAddComment = async (e: FormEvent) => {
     e.preventDefault();
@@ -493,6 +534,14 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
 
     setBusyAction("comment");
     try {
+      // If user drew on an earlier frame and scrubbed elsewhere, snap video back briefly for exact frame capture.
+      if (!isHyperframes && draftStrokes.length > 0 && drawnAtTime !== null && videoRef.current) {
+        if (Math.abs(videoRef.current.currentTime - drawnAtTime) > 0.05) {
+          videoRef.current.currentTime = drawnAtTime;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+      }
+
       const snapshotDataUrl =
         !isHyperframes && (draftStrokes.length > 0 || trimmed.length > 0)
           ? captureAnnotatedVideoFrame(videoRef.current, draftStrokes)
@@ -501,8 +550,8 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
       const created = await rpc.call("comments_add", {
         reviewId: review.id,
         versionId: activeVersion.id,
-        timestampSec: effectiveTimestamp,
-        endSec: rangeEnd !== null && rangeEnd > effectiveTimestamp + 0.05 ? rangeEnd : null,
+        timestampSec: effectiveStartTime,
+        endSec: effectiveEndTime,
         text: trimmed,
         tag: draftTag,
         drawings: draftStrokes,
@@ -511,10 +560,10 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
 
       setDraftText("");
       setDraftStrokes([]);
-      setLockedTime(null);
+      setDrawnAtTime(null);
+      setRangeStart(null);
       setRangeEnd(null);
-      setTool("cursor");
-      setHyperframesDrawMode(false);
+      closeDrawBar();
       setSelectedCommentId(created.id);
       await loadReview();
     } catch (err) {
@@ -527,7 +576,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
   const handleSelectComment = (c: ReviewComment) => {
     setSelectedCommentId(c.id);
     setDraftStrokes([]);
-    setLockedTime(null);
+    setDrawnAtTime(null);
     if (!isHyperframes) {
       seekTo(c.timestampSec);
       if (c.endSec !== null && c.endSec > c.timestampSec + 0.1) {
@@ -537,7 +586,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
         setLoopRange(null);
       }
     } else {
-      setManualTimeInput(formatShortTime(c.timestampSec));
+      setManualTimeInput(formatMmSs(c.timestampSec));
       setCurrentTime(c.timestampSec);
     }
   };
@@ -671,14 +720,16 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                   key={v.id}
                   type="button"
                   onClick={() => {
+                    pendingSeekRef.current = videoRef.current?.currentTime ?? currentTime;
                     setSelectedVersionId(v.id);
                     if (compareVersionId === v.id) setCompareVersionId(null);
                     setDraftStrokes([]);
+                    setDrawnAtTime(null);
                     setSelectedCommentId(null);
                   }}
                   className={cn(
                     "rounded px-1.5 py-0.5 text-[11px] font-medium transition",
-                    active ? "bg-white/15 text-white" : "text-zinc-400 hover:text-zinc-200",
+                    active ? "bg-indigo-500/30 text-indigo-200" : "text-zinc-400 hover:text-zinc-200",
                   )}
                   title={v.notes ?? v.label}
                 >
@@ -726,13 +777,13 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
             onClick={() => void handleApprove()}
             className="h-7 bg-emerald-600 px-2.5 text-[11px] text-white hover:bg-emerald-500"
           >
-            <Icon name="CheckCircle" className="mr-1 size-3" />
+            <Icon name="CircleCheck" className="mr-1 size-3" />
             Approve
           </Button>
         </div>
       </div>
 
-      {/* Main Theater Stage */}
+      {/* Main Theater Stage — 100% clean, zero overlays blocking the frame */}
       <div
         ref={stageRef}
         className="relative flex min-h-[220px] flex-1 items-center justify-center overflow-hidden bg-black"
@@ -757,20 +808,26 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
               className="h-full w-full object-contain"
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;
-                setDuration(v.duration || 0);
+                const dur = v.duration || 0;
+                setDuration(dur);
+                if (pendingSeekRef.current !== null && dur > 0) {
+                  const target = Math.min(dur, pendingSeekRef.current);
+                  v.currentTime = target;
+                  setCurrentTime(target);
+                  pendingSeekRef.current = null;
+                }
                 updateVideoRect();
-                if (v.duration && (!activeVersion.durationSec || Math.abs(activeVersion.durationSec - v.duration) > 0.5)) {
+                if (dur && (!activeVersion.durationSec || Math.abs(activeVersion.durationSec - dur) > 0.5)) {
                   void rpc.call("versions_update_meta", {
                     versionId: activeVersion.id,
-                    durationSec: v.duration,
+                    durationSec: dur,
                   });
                 }
               }}
               onPlay={() => setPlaying(true)}
               onPause={() => setPlaying(false)}
-              onTimeUpdate={(e) => {
-                if (!playing) setCurrentTime(e.currentTarget.currentTime);
-              }}
+              onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+              onSeeked={(e) => setCurrentTime(e.currentTarget.currentTime)}
             />
 
             {/* Split-screen wipe compare overlay */}
@@ -787,6 +844,9 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                   muted
                   crossOrigin="anonymous"
                   className="h-full w-full object-contain"
+                  onLoadedMetadata={(e) => {
+                    if (videoRef.current) e.currentTarget.currentTime = videoRef.current.currentTime;
+                  }}
                 />
                 <span className="absolute left-3 top-3 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
                   V{compareVersion.versionNumber}
@@ -829,7 +889,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
             top: videoRect.top,
             width: videoRect.width,
             height: videoRect.height,
-            pointerEvents: isHyperframes && !hyperframesDrawMode && tool === "cursor" ? "none" : "auto",
+            pointerEvents: isHyperframes && !drawBarOpen ? "none" : "auto",
           }}
           className={cn(
             "absolute z-10 touch-none",
@@ -839,106 +899,28 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
           onPointerMove={handleCanvasPointerMove}
           onPointerUp={handleCanvasPointerUp}
         />
-
-        {/* Minimal Floating Drawing Pill */}
-        <div className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/15 bg-[#12141a]/90 px-2 py-1 shadow-xl backdrop-blur">
-          {(
-            [
-              { id: "cursor", label: "Play / Select", icon: "Cursor" },
-              { id: "circle", label: "Circle (P)", icon: "Circle" },
-              { id: "arrow", label: "Arrow", icon: "ArrowUpRight" },
-              { id: "freehand", label: "Draw", icon: "Edit" },
-              { id: "rect", label: "Box", icon: "Square" },
-            ] as const
-          ).map((item) => {
-            const active = tool === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                title={item.label}
-                onClick={() => {
-                  setTool(item.id);
-                  if (item.id !== "cursor") {
-                    pauseVideo();
-                    if (isHyperframes) setHyperframesDrawMode(true);
-                  } else if (isHyperframes) {
-                    setHyperframesDrawMode(false);
-                  }
-                }}
-                className={cn(
-                  "rounded-full p-1.5 text-xs transition",
-                  active ? "bg-white text-black" : "text-zinc-300 hover:bg-white/10 hover:text-white",
-                )}
-              >
-                <Icon name={item.icon} className="size-3.5" />
-              </button>
-            );
-          })}
-
-          {tool !== "cursor" || draftStrokes.length > 0 ? (
-            <>
-              <div className="mx-1 h-4 w-px bg-white/15" />
-              {ANNOTATION_COLORS.map((c) => (
-                <button
-                  key={c.value}
-                  type="button"
-                  title={c.name}
-                  onClick={() => setColor(c.value)}
-                  className={cn(
-                    "size-4 rounded-full border transition",
-                    color === c.value ? "scale-110 border-white" : "border-transparent opacity-75 hover:opacity-100",
-                  )}
-                  style={{ backgroundColor: c.value }}
-                />
-              ))}
-            </>
-          ) : null}
-
-          {draftStrokes.length > 0 ? (
-            <>
-              <div className="mx-1 h-4 w-px bg-white/15" />
-              <button
-                type="button"
-                title="Undo stroke (Cmd+Z)"
-                onClick={() => setDraftStrokes((prev) => prev.slice(0, -1))}
-                className="rounded-full p-1 text-zinc-300 hover:bg-white/10 hover:text-white"
-              >
-                <Icon name="RotateCcw" className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                title="Clear drawings"
-                onClick={() => setDraftStrokes([])}
-                className="rounded-full px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-white/10 hover:text-white"
-              >
-                Clear
-              </button>
-            </>
-          ) : null}
-        </div>
       </div>
 
       {/* Frame.io-Style Timeline & Transport Controls */}
       {!isHyperframes ? (
-        <div className="shrink-0 border-t border-white/10 bg-[#111318] px-3 pb-2 pt-2.5">
+        <div className="shrink-0 border-t border-white/10 bg-[#111318] px-3 pb-2 pt-2">
           {/* Interactive Scrubber with Comment Pins & Range Highlights */}
           <div
             ref={timelineRef}
-            className="group relative flex h-6 cursor-pointer items-center"
+            data-testid="review-timeline"
+            className="group relative flex h-5 cursor-pointer items-center"
             onPointerDown={handleTimelinePointerDown}
             onPointerMove={handleTimelinePointerMove}
             onPointerLeave={() => setHoverTime(null)}
           >
-            {/* Track */}
-            <div className="relative h-1.5 w-full rounded-full bg-white/15 transition-all group-hover:h-2">
-              {/* Active range highlight (draft I/O) */}
-              {duration > 0 && lockedTime !== null && rangeEnd !== null && rangeEnd > lockedTime ? (
+            <div className="relative h-1 w-full rounded-full bg-white/15 transition-all group-hover:h-1.5">
+              {/* Draft I/O range highlight */}
+              {duration > 0 && effectiveEndTime !== null ? (
                 <div
-                  className="absolute inset-y-0 rounded-full bg-amber-400/40"
+                  className="absolute inset-y-0 rounded-full bg-amber-400/45"
                   style={{
-                    left: `${(lockedTime / duration) * 100}%`,
-                    width: `${((rangeEnd - lockedTime) / duration) * 100}%`,
+                    left: `${(effectiveStartTime / duration) * 100}%`,
+                    width: `${((effectiveEndTime - effectiveStartTime) / duration) * 100}%`,
                   }}
                 />
               ) : null}
@@ -973,7 +955,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                         ) : null}
                         <button
                           type="button"
-                          title={`${formatRange(c.timestampSec, c.endSec)} — ${c.text}`}
+                          title={`${formatRange(c.timestampSec, c.endSec, timeMode, fps)} — ${c.text}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleSelectComment(c);
@@ -982,7 +964,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                           className={cn(
                             "absolute top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border border-black transition",
                             pinColor,
-                            isSelected ? "size-3.5 ring-2 ring-white" : "size-2.5 hover:scale-125",
+                            isSelected ? "size-3 ring-2 ring-white" : "size-2.5 hover:scale-125",
                           )}
                         />
                       </div>
@@ -993,17 +975,17 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
 
             {/* Playhead */}
             <div
-              className="pointer-events-none absolute top-1/2 z-20 h-4 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow"
+              className="pointer-events-none absolute top-1/2 z-20 h-3.5 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow"
               style={{ left: `${progressPct}%` }}
             />
 
-            {/* Hover timecode tooltip */}
+            {/* Hover time tooltip (same format as player!) */}
             {hoverTime ? (
               <div
-                className="pointer-events-none absolute -top-6 z-30 -translate-x-1/2 rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200 shadow"
+                className="pointer-events-none absolute -top-6 z-30 -translate-x-1/2 rounded bg-zinc-900/95 px-1.5 py-0.5 font-mono text-[10px] text-zinc-100 shadow"
                 style={{ left: `${hoverTime.pct}%` }}
               >
-                {formatTimecode(hoverTime.sec, fps)}
+                {formatDisplayTime(hoverTime.sec, timeMode, fps)}
               </div>
             ) : null}
           </div>
@@ -1035,24 +1017,6 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
               >
                 +1f
               </button>
-              <span className="ml-1.5 font-mono text-[11px] text-zinc-200">
-                {formatTimecode(currentTime, fps)}
-                <span className="text-zinc-500"> / {formatTimecode(duration, fps)}</span>
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              {loopRange ? (
-                <button
-                  type="button"
-                  onClick={() => setLoopRange(null)}
-                  className="flex items-center gap-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] text-sky-300"
-                  title="Clear range loop (Esc)"
-                >
-                  <Icon name="Repeat" className="size-3" />
-                  Loop
-                </button>
-              ) : null}
               <button
                 type="button"
                 onClick={() => setSpeedIdx((i) => (i + 1) % SPEEDS.length)}
@@ -1070,114 +1034,248 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                 {muted ? "Muted" : "Sound"}
               </button>
             </div>
+
+            {/* Unified Clickable Time Format Readout (MM:SS default, click to cycle) */}
+            <button
+              type="button"
+              onClick={() => setTimeMode((m) => TIME_MODES[(TIME_MODES.indexOf(m) + 1) % TIME_MODES.length])}
+              className="rounded px-1.5 py-0.5 font-mono text-[11px] text-zinc-200 hover:bg-white/10"
+              title="Click to switch time format (MM:SS / Seconds / Timecode)"
+            >
+              {formatDisplayTime(currentTime, timeMode, fps)}
+              <span className="text-zinc-500"> / {formatDisplayTime(duration, timeMode, fps)}</span>
+            </button>
+
+            <div className="flex items-center gap-1">
+              {loopRange ? (
+                <button
+                  type="button"
+                  onClick={() => setLoopRange(null)}
+                  className="flex items-center gap-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] text-sky-300"
+                  title="Clear range loop (Esc)"
+                >
+                  <Icon name="Repeat" className="size-3" />
+                  Loop
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
       ) : (
         <div className="flex shrink-0 items-center justify-between border-t border-white/10 bg-[#111318] px-3 py-1.5 text-[11px] text-zinc-400">
           <span>Live HyperFrames preview — no render needed</span>
-          <button
-            type="button"
-            onClick={() => {
-              const next = !hyperframesDrawMode;
-              setHyperframesDrawMode(next);
-              setTool(next ? "circle" : "cursor");
-            }}
-            className={cn(
-              "rounded px-2 py-0.5 text-[11px] font-medium",
-              hyperframesDrawMode ? "bg-amber-500/20 text-amber-300" : "bg-white/5 text-zinc-300 hover:bg-white/10",
-            )}
-          >
-            {hyperframesDrawMode ? "Drawing on overlay (Esc to interact)" : "Draw on frame"}
-          </button>
+          <span className="text-[10px] text-zinc-500">Use Draw below to annotate frames</span>
         </div>
       )}
 
-      {/* Minimalistic Comment Composer */}
+      {/* Frame.io-Style 2-Row Minimal Comment Composer (no floating video overlays!) */}
       <form
         onSubmit={handleAddComment}
         className="shrink-0 border-t border-white/10 bg-[#14171f] px-3 py-2"
       >
-        <div className="flex items-center gap-1.5">
+        {/* Row 1: Live amber timestamp pill + clean borderless input */}
+        <div className="flex items-center gap-2 rounded-md border border-white/10 bg-[#0d0f14] px-2 py-1.5 focus-within:border-indigo-500/60">
           {isHyperframes ? (
             <input
               value={manualTimeInput}
               onChange={(e) => setManualTimeInput(e.target.value)}
-              className="w-16 shrink-0 rounded border border-white/15 bg-black/50 px-1.5 py-1 text-center font-mono text-[11px] text-amber-300 outline-none focus:border-indigo-500"
-              title="Timestamp (mm:ss.t)"
+              className="w-14 shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-center font-mono text-[11px] font-medium text-amber-300 outline-none"
+              title="Timestamp (mm:ss)"
               aria-label="Timestamp"
             />
           ) : (
-            <button
-              type="button"
-              onClick={() => {
-                if (rangeEnd !== null) {
-                  setRangeEnd(null);
-                } else {
-                  const start = lockedTime ?? currentTime;
-                  setLockedTime(start);
-                  setRangeEnd(Math.min(duration || start + 2, start + 2));
-                }
-              }}
-              className="shrink-0 rounded border border-indigo-500/35 bg-indigo-500/15 px-2 py-1 font-mono text-[11px] text-indigo-300 hover:bg-indigo-500/25"
-              title="Locked timestamp — click to toggle range (or press I / O)"
+            <span
+              data-testid="comment-timestamp-pill"
+              className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-amber-300"
+              title={
+                draftStrokes.length > 0
+                  ? "Anchored to drawn frame"
+                  : effectiveEndTime !== null
+                    ? "Range comment (click × to clear)"
+                    : "Live playhead timestamp (scrub timeline to move)"
+              }
             >
-              {formatRange(effectiveTimestamp, rangeEnd)}
-            </button>
+              {formatRange(effectiveStartTime, effectiveEndTime, timeMode, fps)}
+              {effectiveEndTime !== null ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRangeStart(null);
+                    setRangeEnd(null);
+                  }}
+                  className="ml-0.5 text-amber-300/70 hover:text-amber-100"
+                  title="Clear range"
+                >
+                  ×
+                </button>
+              ) : null}
+            </span>
           )}
 
-          <Input
+          <input
             ref={commentInputRef}
             value={draftText}
-            onFocus={handleCommentFocus}
+            onFocus={() => pauseVideo()}
             onChange={(e) => setDraftText(e.target.value)}
-            placeholder={`Comment at ${formatShortTime(effectiveTimestamp)}…`}
-            className="h-7 flex-1 border-white/10 bg-black/40 text-xs text-zinc-100 placeholder:text-zinc-500"
+            placeholder="Leave your comment…"
+            className="min-w-0 flex-1 border-0 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 outline-none focus:outline-none focus:ring-0"
           />
+        </div>
 
-          {/* Tag pill: Fix vs Rule */}
-          <button
-            type="button"
-            onClick={() => setDraftTag((t) => (t === "fix" ? "rule" : "fix"))}
-            className={cn(
-              "shrink-0 rounded border px-2 py-1 text-[10px] font-medium transition",
-              draftTag === "rule"
-                ? "border-violet-500/40 bg-violet-500/20 text-violet-300"
-                : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10",
-            )}
-            title={draftTag === "rule" ? "Remember for future videos" : "Fix this video only"}
-          >
-            {draftTag === "rule" ? "Rule" : "Fix"}
-          </button>
+        {/* Row 2: Compact Frame.io toolbar — swaps cleanly to inline drawing tools when drawing */}
+        <div className="mt-1.5 flex items-center justify-between gap-2">
+          {drawBarOpen ? (
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={closeDrawBar}
+                className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+                title="Close drawing tools (Esc)"
+              >
+                <Icon name="ArrowLeft" className="size-3.5" />
+              </button>
+              {(
+                [
+                  { id: "circle", label: "Circle", icon: "Circle" },
+                  { id: "arrow", label: "Arrow", icon: "ArrowUpRight" },
+                  { id: "rect", label: "Box", icon: "Square" },
+                  { id: "freehand", label: "Freehand", icon: "Edit" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  title={item.label}
+                  onClick={() => setTool(item.id)}
+                  className={cn(
+                    "rounded p-1 transition",
+                    tool === item.id
+                      ? "bg-white/15 text-white"
+                      : "text-zinc-400 hover:bg-white/10 hover:text-zinc-200",
+                  )}
+                >
+                  <Icon name={item.icon} className="size-3.5" />
+                </button>
+              ))}
+
+              <div className="mx-1 h-3.5 w-px bg-white/15" />
+
+              {ANNOTATION_COLORS.map((c) => (
+                <button
+                  key={c.value}
+                  type="button"
+                  title={c.name}
+                  onClick={() => setColor(c.value)}
+                  className={cn(
+                    "size-3.5 rounded-full border transition",
+                    color === c.value ? "scale-110 border-white" : "border-transparent opacity-75 hover:opacity-100",
+                  )}
+                  style={{ backgroundColor: c.value }}
+                />
+              ))}
+
+              {draftStrokes.length > 0 ? (
+                <>
+                  <div className="mx-1 h-3.5 w-px bg-white/15" />
+                  <button
+                    type="button"
+                    title="Undo stroke (Cmd+Z)"
+                    onClick={() =>
+                      setDraftStrokes((prev) => {
+                        const next = prev.slice(0, -1);
+                        if (next.length === 0) setDrawnAtTime(null);
+                        return next;
+                      })
+                    }
+                    className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+                  >
+                    <Icon name="RotateCcw" className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftStrokes([]);
+                      setDrawnAtTime(null);
+                    }}
+                    className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-white/10 hover:text-white"
+                  >
+                    Clear ({draftStrokes.length})
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => openDrawBar("circle")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] transition",
+                  draftStrokes.length > 0
+                    ? "bg-amber-500/20 text-amber-300"
+                    : "text-zinc-400 hover:bg-white/10 hover:text-zinc-100",
+                )}
+                title="Draw on frame (P)"
+              >
+                <Icon name="Edit" className="size-3.5" />
+                {draftStrokes.length > 0 ? `Draw (${draftStrokes.length})` : "Draw"}
+              </button>
+
+              {!isHyperframes ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (rangeEnd !== null) {
+                      setRangeStart(null);
+                      setRangeEnd(null);
+                    } else {
+                      const start = currentTime;
+                      setRangeStart(start);
+                      setRangeEnd(Math.min(duration || start + 2, start + 2));
+                    }
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] transition",
+                    effectiveEndTime !== null
+                      ? "bg-amber-500/20 text-amber-300"
+                      : "text-zinc-400 hover:bg-white/10 hover:text-zinc-100",
+                  )}
+                  title="Toggle range comment (or press I / O)"
+                >
+                  <Icon name="Clock" className="size-3.5" />
+                  Range
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={() => setDraftTag((t) => (t === "fix" ? "rule" : "fix"))}
+                className={cn(
+                  "rounded border px-2 py-0.5 text-[10px] font-medium transition",
+                  draftTag === "rule"
+                    ? "border-violet-500/40 bg-violet-500/20 text-violet-300"
+                    : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10",
+                )}
+                title={draftTag === "rule" ? "Remember for future videos" : "Fix this video only"}
+              >
+                {draftTag === "rule" ? "Rule" : "Fix"}
+              </button>
+            </div>
+          )}
 
           <Button
             type="submit"
             size="sm"
             disabled={busyAction !== null || (draftText.trim() === "" && draftStrokes.length === 0)}
-            className="h-7 bg-indigo-600 px-2.5 text-[11px] text-white hover:bg-indigo-500"
+            className="h-6 bg-indigo-600 px-2.5 text-[11px] text-white hover:bg-indigo-500 disabled:opacity-40"
           >
             Add
           </Button>
         </div>
-
-        {draftStrokes.length > 0 ? (
-          <div className="mt-1.5 flex items-center justify-between text-[10px] text-amber-300">
-            <span>
-              {draftStrokes.length} drawing{draftStrokes.length === 1 ? "" : "s"} attached to{" "}
-              {formatShortTime(effectiveTimestamp)} (frame snapshot will be sent to agent)
-            </span>
-            <button
-              type="button"
-              onClick={() => setDraftStrokes([])}
-              className="text-zinc-400 hover:text-white"
-            >
-              Remove
-            </button>
-          </div>
-        ) : null}
       </form>
 
       {/* Compact Chronological Comment Feed */}
-      <div className="flex max-h-[34%] min-h-[110px] shrink-0 flex-col border-t border-white/10 bg-[#0e1015]">
+      <div className="flex max-h-[34%] min-h-[100px] shrink-0 flex-col border-t border-white/10 bg-[#0e1015]">
         <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-zinc-400">
           <span>
             Comments ({visibleComments.length}
@@ -1197,8 +1295,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
         <div className="flex-1 overflow-y-auto px-2 pb-2">
           {visibleComments.length === 0 ? (
             <p className="px-2 py-4 text-center text-[11px] text-zinc-500">
-              Pause anywhere, draw a circle (<kbd className="rounded bg-white/10 px-1">P</kbd>), or type a note (
-              <kbd className="rounded bg-white/10 px-1">C</kbd>).
+              Scrub anywhere, click <strong>Draw</strong> (<kbd className="rounded bg-white/10 px-1">P</kbd>), or type a note.
             </p>
           ) : (
             <div className="space-y-1">
@@ -1216,19 +1313,19 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                       c.resolved && "opacity-55",
                     )}
                   >
-                    <span className="mt-0.5 shrink-0 rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-indigo-300">
-                      {formatRange(c.timestampSec, c.endSec)}
+                    <span className="mt-0.5 shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                      {formatRange(c.timestampSec, c.endSec, timeMode, fps)}
                     </span>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         {c.tag === "rule" ? (
-                          <span className="rounded bg-violet-500/20 px-1 py-0.2 text-[9px] font-medium text-violet-300">
+                          <span className="rounded bg-violet-500/20 px-1 text-[9px] font-medium text-violet-300">
                             RULE
                           </span>
                         ) : null}
                         {c.drawings.length > 0 ? (
-                          <span className="rounded bg-amber-500/20 px-1 py-0.2 text-[9px] font-medium text-amber-300">
+                          <span className="rounded bg-amber-500/20 px-1 text-[9px] font-medium text-amber-300">
                             DRAWING
                           </span>
                         ) : null}
@@ -1258,7 +1355,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                         }}
                         className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-emerald-400"
                       >
-                        <Icon name="CheckCircle" className="size-3.5" />
+                        <Icon name="CircleCheck" className="size-3.5" />
                       </button>
                       <button
                         type="button"

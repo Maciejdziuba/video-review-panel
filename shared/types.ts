@@ -82,6 +82,19 @@ export const reviewDetailSchema = z.object({
 });
 export type ReviewDetail = z.infer<typeof reviewDetailSchema>;
 
+export type TimeDisplayMode = "mmss" | "timecode" | "seconds";
+
+export function formatMmSs(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
+  const whole = Math.floor(seconds + 1e-6);
+  const secs = whole % 60;
+  const mins = Math.floor(whole / 60) % 60;
+  const hours = Math.floor(whole / 3600);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (hours > 0) return `${hours}:${pad(mins)}:${pad(secs)}`;
+  return `${pad(mins)}:${pad(secs)}`;
+}
+
 export function formatTimecode(seconds: number, fps = 30): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00:00";
   const safeFps = fps > 0 && Number.isFinite(fps) ? fps : 30;
@@ -97,17 +110,28 @@ export function formatTimecode(seconds: number, fps = 30): string {
 }
 
 export function formatShortTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "0:00.0";
+  if (!Number.isFinite(seconds) || seconds < 0) return "00:00.0";
   const mins = Math.floor(seconds / 60);
   const rem = seconds - mins * 60;
   const whole = Math.floor(rem);
   const tenths = Math.floor((rem - whole) * 10);
-  return `${mins}:${String(whole).padStart(2, "0")}.${tenths}`;
+  return `${String(mins).padStart(2, "0")}:${String(whole).padStart(2, "0")}.${tenths}`;
 }
 
-export function formatRange(startSec: number, endSec: number | null): string {
+export function formatDisplayTime(seconds: number, mode: TimeDisplayMode = "mmss", fps = 30): string {
+  if (mode === "timecode") return formatTimecode(seconds, fps);
+  if (mode === "seconds") return formatShortTime(seconds);
+  return formatMmSs(seconds);
+}
+
+export function formatRange(
+  startSec: number,
+  endSec: number | null,
+  mode: TimeDisplayMode = "seconds",
+  fps = 30,
+): string {
   if (endSec !== null && endSec > startSec + 0.05) {
-    return `${formatShortTime(startSec)}–${formatShortTime(endSec)}`;
+    return `${formatDisplayTime(startSec, mode, fps)}–${formatDisplayTime(endSec, mode, fps)}`;
   }
-  return formatShortTime(startSec);
+  return formatDisplayTime(startSec, mode, fps);
 }
