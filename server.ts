@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -313,7 +313,16 @@ export default async function plugin(room: RoomPluginApi) {
   fs.mkdirSync(snapshotsDir, { recursive: true });
 
   const mediaBase = `/api/v1/plugins/${room.pluginId}/http`;
+  const mediaAccessToken = randomBytes(24).toString("base64url");
+  const mediaTokenBuf = Buffer.from(mediaAccessToken);
   const previewCache = new Map<string, { baseUrl: string; expiresAtMs: number }>();
+
+  function hasValidMediaToken(token: string | undefined): boolean {
+    if (!token) return false;
+    const provided = Buffer.from(token);
+    if (provided.length !== mediaTokenBuf.length) return false;
+    return timingSafeEqual(provided, mediaTokenBuf);
+  }
 
   async function resolvePreviewBaseUrl(hostId: string | undefined, rootPath: string): Promise<string> {
     const key = `${hostId ?? "primary"}::${rootPath}`;
@@ -367,7 +376,7 @@ export default async function plugin(room: RoomPluginApi) {
       sentToAgent: row.sent_to_agent === 1,
       drawings: parseDrawings(row.drawings_json),
       snapshotUrl: row.snapshot_path && fs.existsSync(row.snapshot_path)
-        ? `${mediaBase}/snapshot?commentId=${encodeURIComponent(row.id)}`
+        ? `${mediaBase}/snapshot?commentId=${encodeURIComponent(row.id)}&t=${encodeURIComponent(mediaAccessToken)}`
         : null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -392,11 +401,11 @@ export default async function plugin(room: RoomPluginApi) {
         return `${baseUrl.replace(/\/$/, "")}/${encodeURIComponent(entry)}`;
       } catch (err) {
         room.log.warn(`Preview resolution failed for hyperframes ${row.source_path}: ${String(err)}`);
-        return `${mediaBase}/media?versionId=${encodeURIComponent(row.id)}`;
+        return `${mediaBase}/media?versionId=${encodeURIComponent(row.id)}&t=${encodeURIComponent(mediaAccessToken)}`;
       }
     }
     // Video file: use our HTTP Range endpoint (falls back to createPreview redirect for remote hosts).
-    return `${mediaBase}/media?versionId=${encodeURIComponent(row.id)}`;
+    return `${mediaBase}/media?versionId=${encodeURIComponent(row.id)}&t=${encodeURIComponent(mediaAccessToken)}`;
   }
 
   async function getReviewDetail(reviewId: string): Promise<ReviewDetail> {
@@ -587,7 +596,10 @@ export default async function plugin(room: RoomPluginApi) {
   }
 
   // HTTP media streaming route with full HTTP Range support for frame-accurate scrubbing.
-  room.http.route("GET", "/media", async (c) => {
+  // Verified via per-boot cryptographic query token (returned only over authenticated RPC)
+  // so native <video> and <img> tags work across local, desktop, and remote Cloudroom Connect.
+  const handleMediaRequest = async (c: Parameters<Parameters<typeof room.http.route>[2]>[0], headOnly: boolean) => {
+    if (!hasValidMediaToken(c.req.query("t"))) return c.text("Unauthorized", 401);
     const versionId = c.req.query("versionId");
     if (!versionId) return c.text("Missing versionId", 400);
 
@@ -640,8 +652,10 @@ export default async function plugin(room: RoomPluginApi) {
         });
       }
       const chunkSize = end - start + 1;
-      const stream = Readable.toWeb(fs.createReadStream(filePath, { start, end })) as ReadableStream;
-      return new Response(stream, {
+      const body = headOnly
+        ? null
+        : (Readable.toWeb(fs.createReadStream(filePath, { start, end })) as ReadableStream);
+      return new Response(body, {
         status: 206,
         headers: {
           "Content-Range": `bytes ${start}-${end}/${fileSize}`,
@@ -653,8 +667,8 @@ export default async function plugin(room: RoomPluginApi) {
       });
     }
 
-    const stream = Readable.toWeb(fs.createReadStream(filePath)) as ReadableStream;
-    return new Response(stream, {
+    const body = headOnly ? null : (Readable.toWeb(fs.createReadStream(filePath)) as ReadableStream);
+    return new Response(body, {
       status: 200,
       headers: {
         "Accept-Ranges": "bytes",
@@ -663,28 +677,37 @@ export default async function plugin(room: RoomPluginApi) {
         "Cache-Control": "private, no-cache",
       },
     });
-  });
+  };
 
-  room.http.route("GET", "/snapshot", async (c) => {
-    const commentId = c.req.query("commentId");
-    if (!commentId) return c.text("Missing commentId", 400);
-    const row = db
-      .prepare("SELECT snapshot_path FROM comments WHERE id = ?")
-      .get(commentId) as { snapshot_path: string | null } | undefined;
-    if (!row?.snapshot_path || !fs.existsSync(row.snapshot_path)) {
-      return c.text("Snapshot not found", 404);
-    }
-    const ext = path.extname(row.snapshot_path).toLowerCase();
-    const mime = ext === ".jpg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/png";
-    const bytes = fs.readFileSync(row.snapshot_path);
-    return new Response(bytes, {
-      status: 200,
-      headers: {
-        "Content-Type": mime,
-        "Cache-Control": "private, max-age=3600",
-      },
-    });
-  });
+  room.http.route("GET", "/media", (c) => handleMediaRequest(c, false), { auth: "none" });
+  room.http.route("HEAD", "/media", (c) => handleMediaRequest(c, true), { auth: "none" });
+
+  room.http.route(
+    "GET",
+    "/snapshot",
+    async (c) => {
+      if (!hasValidMediaToken(c.req.query("t"))) return c.text("Unauthorized", 401);
+      const commentId = c.req.query("commentId");
+      if (!commentId) return c.text("Missing commentId", 400);
+      const row = db
+        .prepare("SELECT snapshot_path FROM comments WHERE id = ?")
+        .get(commentId) as { snapshot_path: string | null } | undefined;
+      if (!row?.snapshot_path || !fs.existsSync(row.snapshot_path)) {
+        return c.text("Snapshot not found", 404);
+      }
+      const ext = path.extname(row.snapshot_path).toLowerCase();
+      const mime = ext === ".jpg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/png";
+      const bytes = fs.readFileSync(row.snapshot_path);
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          "Content-Type": mime,
+          "Cache-Control": "private, max-age=3600",
+        },
+      });
+    },
+    { auth: "none" },
+  );
 
   // Typed RPC endpoints for the frontend.
   room.rpc.register(rpcContract, {
