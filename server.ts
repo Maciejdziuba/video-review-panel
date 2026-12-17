@@ -869,7 +869,7 @@ export default async function plugin(room: RoomPluginApi) {
 
       type SendBlock =
         | { type: "text"; text: string; mentions: [] }
-        | { type: "image"; url: string };
+        | { type: "localImage"; path: string };
 
       const imageBlocks: SendBlock[] = [];
       let hasRule = false;
@@ -882,7 +882,7 @@ export default async function plugin(room: RoomPluginApi) {
         const drawings = parseDrawings(c.drawings_json);
         const hasSnap = Boolean(c.snapshot_path && fs.existsSync(c.snapshot_path));
         const visualNote = hasSnap
-          ? ` (annotated frame #${imageBlocks.length + 1} attached)`
+          ? ` (frame #${imageBlocks.length + 1} attached: ${c.snapshot_path})`
           : drawings.length > 0
             ? ` (${drawings.length} drawing annotation(s) on frame)`
             : "";
@@ -890,10 +890,7 @@ export default async function plugin(room: RoomPluginApi) {
         lines.push(`${idx + 1}. [${range}] ${tagLabel} ${c.text}${visualNote}`);
 
         if (hasSnap && c.snapshot_path) {
-          const ext = path.extname(c.snapshot_path).toLowerCase();
-          const mime = ext === ".jpg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/png";
-          const b64 = fs.readFileSync(c.snapshot_path).toString("base64");
-          imageBlocks.push({ type: "image", url: `data:${mime};base64,${b64}` });
+          imageBlocks.push({ type: "localImage", path: c.snapshot_path });
         }
       });
 

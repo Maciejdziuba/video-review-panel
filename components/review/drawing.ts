@@ -105,7 +105,7 @@ export function renderStrokes(
 
 /**
  * Captures the current video frame with drawn annotations composited on top.
- * Returns a JPEG data URL capped at 1280px wide for fast, high-clarity agent vision.
+ * Returns a compact JPEG data URL capped at 720px wide for fast agent vision.
  */
 export function captureAnnotatedVideoFrame(
   video: HTMLVideoElement | null,
@@ -113,7 +113,7 @@ export function captureAnnotatedVideoFrame(
 ): string | null {
   if (!video || video.videoWidth === 0 || video.videoHeight === 0) return null;
   try {
-    const maxW = 1280;
+    const maxW = 720;
     const scale = video.videoWidth > maxW ? maxW / video.videoWidth : 1;
     const cw = Math.max(1, Math.round(video.videoWidth * scale));
     const ch = Math.max(1, Math.round(video.videoHeight * scale));
@@ -129,7 +129,7 @@ export function captureAnnotatedVideoFrame(
         drawSingleStroke(ctx, s, cw, ch, "main");
       }
     }
-    return canvas.toDataURL("image/jpeg", 0.9);
+    return canvas.toDataURL("image/jpeg", 0.78);
   } catch {
     // Cross-origin video without CORS headers cannot be read via canvas.
     return null;

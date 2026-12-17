@@ -760,7 +760,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                   }}
                   className={cn(
                     "rounded px-1.5 py-0.5 text-[11px] font-medium transition",
-                    active ? "bg-indigo-500/30 text-indigo-200" : "text-zinc-400 hover:text-zinc-200",
+                    active ? "bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/30" : "text-zinc-400 hover:text-zinc-200",
                   )}
                   title={v.notes ?? v.label}
                 >
@@ -794,19 +794,30 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
 
           <Button
             size="sm"
-            variant="outline"
+            variant="ghost"
             disabled={busyAction !== null || unsentOpenCount === 0}
             onClick={() => void handleSendFeedback()}
-            className="h-7 border-white/15 bg-white/5 px-2.5 text-[11px] text-zinc-100 hover:bg-white/15 disabled:opacity-40"
+            className={cn(
+              "h-7 border px-2.5 text-[11px] transition-all",
+              unsentOpenCount > 0
+                ? "border-sky-300/60 bg-sky-400 font-medium text-slate-950 shadow-[0_0_16px_rgba(56,189,248,0.5)] hover:bg-sky-300 hover:shadow-[0_0_22px_rgba(56,189,248,0.65)]"
+                : "border-white/10 bg-white/[0.04] text-zinc-500 hover:bg-white/10 disabled:opacity-40",
+            )}
           >
             <Icon name="Send" className="mr-1 size-3" />
             Send{unsentOpenCount > 0 ? ` (${unsentOpenCount})` : ""}
           </Button>
           <Button
             size="sm"
+            variant="ghost"
             disabled={busyAction !== null}
             onClick={() => void handleApprove()}
-            className="h-7 bg-emerald-600 px-2.5 text-[11px] text-white hover:bg-emerald-500"
+            className={cn(
+              "h-7 border px-2.5 text-[11px] transition-all",
+              unsentOpenCount > 0
+                ? "border-white/10 bg-white/[0.05] text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+                : "border-emerald-500/40 bg-emerald-600 text-white hover:bg-emerald-500",
+            )}
           >
             <Icon name="CircleCheck" className="mr-1 size-3" />
             Approve
@@ -960,7 +971,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
 
               {/* Progress fill */}
               <div
-                className="h-full rounded-full bg-indigo-500"
+                className="h-full rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.45)]"
                 style={{ width: `${progressPct}%` }}
               />
 
@@ -971,7 +982,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                     const isSelected = c.id === selectedCommentId;
                     const pinColor =
                       c.tag === "rule"
-                        ? "bg-violet-400"
+                        ? "bg-cyan-300"
                         : c.drawings.length > 0
                           ? "bg-amber-400"
                           : "bg-sky-400";
@@ -1129,7 +1140,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                 >
                   <div className="relative h-1 w-full rounded-full bg-white/20">
                     <div
-                      className="h-full rounded-full bg-white"
+                      className="h-full rounded-full bg-sky-400"
                       style={{ width: `${(muted ? 0 : volume) * 100}%` }}
                     />
                   </div>
@@ -1180,7 +1191,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
         className="shrink-0 border-t border-white/10 bg-[#14171f] px-3 py-2"
       >
         {/* Row 1: Live amber timestamp pill + clean borderless input */}
-        <div className="flex items-center gap-2 rounded-md border border-white/10 bg-[#0d0f14] px-2 py-1.5 focus-within:border-indigo-500/60">
+        <div className="flex items-center gap-2 rounded-md border border-white/10 bg-[#0d0f14] px-2 py-1.5 focus-within:border-sky-400/60">
           {isHyperframes ? (
             <input
               value={manualTimeInput}
@@ -1359,7 +1370,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                 className={cn(
                   "rounded border px-2 py-0.5 text-[10px] font-medium transition",
                   draftTag === "rule"
-                    ? "border-violet-500/40 bg-violet-500/20 text-violet-300"
+                    ? "border-cyan-400/40 bg-cyan-500/15 text-cyan-300"
                     : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10",
                 )}
                 title={draftTag === "rule" ? "Remember for future videos" : "Fix this video only"}
@@ -1373,7 +1384,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
             type="submit"
             size="sm"
             disabled={busyAction !== null || (draftText.trim() === "" && draftStrokes.length === 0)}
-            className="h-6 bg-indigo-600 px-2.5 text-[11px] text-white hover:bg-indigo-500 disabled:opacity-40"
+            className="h-6 bg-sky-500 px-2.5 text-[11px] font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-40"
           >
             Add
           </Button>
@@ -1414,7 +1425,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                     className={cn(
                       "group flex cursor-pointer items-start gap-2 rounded-md border px-2.5 py-2 text-xs transition",
                       selected
-                        ? "border-indigo-500/50 bg-indigo-500/10"
+                        ? "border-sky-400/50 bg-sky-500/10"
                         : "border-transparent bg-white/[0.03] hover:bg-white/[0.06]",
                       c.resolved && "opacity-55",
                     )}
@@ -1426,7 +1437,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         {c.tag === "rule" ? (
-                          <span className="rounded bg-violet-500/20 px-1 text-[9px] font-medium text-violet-300">
+                          <span className="rounded bg-cyan-500/20 px-1 text-[9px] font-medium text-cyan-300">
                             RULE
                           </span>
                         ) : null}

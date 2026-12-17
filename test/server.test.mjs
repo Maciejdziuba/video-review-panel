@@ -96,8 +96,8 @@ test("video-review-panel: submit V1+V2, stream Range 206, add drawing comment, s
     assert.equal(sentMessages[0].threadId, "thr_abc");
     assert.equal(sentMessages[0].input[0].type, "text");
     assert.match(sentMessages[0].input[0].text, /Move logo slightly left/);
-    assert.equal(sentMessages[0].input[1].type, "image");
-    assert.match(sentMessages[0].input[1].url, /^data:image\/png;base64,/);
+    assert.equal(sentMessages[0].input[1].type, "localImage");
+    assert.match(sentMessages[0].input[1].path, /\.png$/);
 
     // 6. Approve -> marks approved & notifies thread
     const approved = await harness.behavior.callRpc("reviews_approve", {

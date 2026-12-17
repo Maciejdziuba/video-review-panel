@@ -251,7 +251,7 @@ function ReviewDirectiveCard({ attributes, source }: PluginMessageDirectiveProps
   return (
     <div className="my-2 flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 shadow-sm">
       <div className="flex min-w-0 items-center gap-2.5">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-indigo-500/15 text-indigo-400">
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sky-500/15 text-sky-400">
           <Icon name="FileVideo" className="size-4" />
         </div>
         <div className="min-w-0">
@@ -271,7 +271,11 @@ function ReviewDirectiveCard({ attributes, source }: PluginMessageDirectiveProps
         </div>
       </div>
 
-      <Button size="sm" onClick={openPanel} className="h-8 shrink-0 text-xs">
+      <Button
+        size="sm"
+        onClick={openPanel}
+        className="h-8 shrink-0 bg-sky-500 text-xs font-medium text-slate-950 hover:bg-sky-400"
+      >
         <Icon name="Play" className="mr-1.5 size-3.5" />
         Review
       </Button>
@@ -383,7 +387,7 @@ function ReviewsNavPage({ subPath }: { subPath: string }) {
                 className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3 transition hover:bg-accent/40"
               >
                 <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-indigo-500/15 text-indigo-400">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-sky-500/15 text-sky-400">
                     <Icon name="FileVideo" className="size-4" />
                   </div>
                   <div className="min-w-0">
