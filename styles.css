@@ -1,0 +1,6 @@
+[data-room-plugin="video-review-panel"] button,
+[data-room-plugin="video-review-panel"] button:focus,
+[data-room-plugin="video-review-panel"] button:focus-visible {
+  outline: none !important;
+  outline-offset: 0 !important;
+}

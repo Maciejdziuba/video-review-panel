@@ -1,3 +1,4 @@
+import "./styles.css";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   definePluginApp,
