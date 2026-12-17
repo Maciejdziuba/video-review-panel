@@ -101,6 +101,15 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [speedIdx, setSpeedIdx] = useState(1);
+  const [volume, setVolume] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem("vrp.volume");
+      const n = saved !== null ? Number(saved) : 1;
+      return Number.isFinite(n) && n >= 0 && n <= 1 ? n : 1;
+    } catch {
+      return 1;
+    }
+  });
   const [muted, setMuted] = useState(false);
   const [timeMode, setTimeMode] = useState<TimeDisplayMode>("mmss");
   const [loopRange, setLoopRange] = useState<{ start: number; end: number } | null>(null);
@@ -295,9 +304,28 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
 
   useEffect(() => {
     const rate = SPEEDS[speedIdx];
-    if (videoRef.current) videoRef.current.playbackRate = rate;
+    if (videoRef.current) {
+      videoRef.current.playbackRate = rate;
+      videoRef.current.volume = volume;
+      videoRef.current.muted = muted;
+    }
     if (compareVideoRef.current) compareVideoRef.current.playbackRate = rate;
-  }, [speedIdx, activeVersion?.id, compareVersion?.id]);
+  }, [speedIdx, volume, muted, activeVersion?.id, compareVersion?.id]);
+
+  const handleVolumeChange = useCallback((next: number) => {
+    const clamped = Math.max(0, Math.min(1, next));
+    setVolume(clamped);
+    if (clamped > 0) setMuted(false);
+    if (videoRef.current) {
+      videoRef.current.volume = clamped;
+      if (clamped > 0) videoRef.current.muted = false;
+    }
+    try {
+      localStorage.setItem("vrp.volume", String(clamped));
+    } catch {
+      // Ignore storage failures
+    }
+  }, []);
 
   // Smooth RAF playhead sync while playing
   useEffect(() => {
@@ -405,6 +433,9 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
           setRangeStart(t);
           setRangeEnd(start);
         }
+      } else if (e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        setMuted((m) => !m);
       } else if (e.key === "Escape") {
         closeDrawBar();
         setRangeStart(null);
@@ -808,6 +839,8 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
               className="h-full w-full object-contain"
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;
+                v.volume = volume;
+                v.muted = muted;
                 const dur = v.duration || 0;
                 setDuration(dur);
                 if (pendingSeekRef.current !== null && dur > 0) {
@@ -1025,14 +1058,87 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
               >
                 {SPEEDS[speedIdx]}x
               </button>
-              <button
-                type="button"
-                onClick={() => setMuted((m) => !m)}
-                className="rounded px-1.5 py-0.5 text-[10px] hover:bg-white/10 hover:text-white"
-                title={muted ? "Unmute" : "Mute"}
-              >
-                {muted ? "Muted" : "Sound"}
-              </button>
+
+              {/* Minimal speaker icon + volume slider */}
+              <div className="ml-0.5 flex items-center gap-1.5 rounded-full bg-white/[0.06] px-2 py-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (muted || volume === 0) {
+                      setMuted(false);
+                      if (volume === 0) handleVolumeChange(0.7);
+                    } else {
+                      setMuted(true);
+                    }
+                  }}
+                  className="flex items-center text-zinc-200 hover:text-white"
+                  title={muted || volume === 0 ? "Unmute (M)" : "Mute (M)"}
+                  aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
+                >
+                  <svg viewBox="0 0 24 24" className="size-3.5" fill="currentColor" aria-hidden="true">
+                    <path d="M3 9.5v5a1 1 0 0 0 1 1h3.2l4.1 3.4a.8.8 0 0 0 1.3-.6V5.7a.8.8 0 0 0-1.3-.6L7.2 8.5H4a1 1 0 0 0-1 1Z" />
+                    {muted || volume === 0 ? (
+                      <path
+                        d="M16.5 9.5 21 14m0-4.5L16.5 14"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                      />
+                    ) : volume < 0.55 ? (
+                      <path
+                        d="M16 9.5a3.5 3.5 0 0 1 0 5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                      />
+                    ) : (
+                      <>
+                        <path
+                          d="M15.8 9.4a3.6 3.6 0 0 1 0 5.2"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                        />
+                        <path
+                          d="M18.6 7a7 7 0 0 1 0 10"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                        />
+                      </>
+                    )}
+                  </svg>
+                </button>
+                <div
+                  className="relative flex h-3.5 w-14 cursor-pointer items-center"
+                  title={`Volume ${Math.round((muted ? 0 : volume) * 100)}%`}
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    const r = e.currentTarget.getBoundingClientRect();
+                    handleVolumeChange((e.clientX - r.left) / r.width);
+                  }}
+                  onPointerMove={(e) => {
+                    if (e.buttons !== 1) return;
+                    const r = e.currentTarget.getBoundingClientRect();
+                    handleVolumeChange((e.clientX - r.left) / r.width);
+                  }}
+                >
+                  <div className="relative h-1 w-full rounded-full bg-white/20">
+                    <div
+                      className="h-full rounded-full bg-white"
+                      style={{ width: `${(muted ? 0 : volume) * 100}%` }}
+                    />
+                  </div>
+                  <div
+                    className="pointer-events-none absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow"
+                    style={{ left: `${(muted ? 0 : volume) * 100}%` }}
+                  />
+                </div>
+              </div>
             </div>
 
             {/* Unified Clickable Time Format Readout (MM:SS default, click to cycle) */}
