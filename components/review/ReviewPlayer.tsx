@@ -77,6 +77,27 @@ function parseManualTimecode(raw: string): number | null {
 const SPEEDS = [0.5, 1, 1.5, 2] as const;
 const TIME_MODES: TimeDisplayMode[] = ["mmss", "seconds", "timecode"];
 
+type FullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+
+type FullscreenElement = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+type WebkitVideoElement = HTMLVideoElement & {
+  webkitEnterFullscreen?: () => void;
+  webkitExitFullscreen?: () => void;
+  webkitDisplayingFullscreen?: boolean;
+};
+
+function getFullscreenElement(): Element | null {
+  if (typeof document === "undefined") return null;
+  const doc = document as FullscreenDocument;
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
 export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
   const rpc = useRpc<typeof rpcContract>();
 
@@ -89,6 +110,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
   const [compareSplit, setCompareSplit] = useState(50);
 
   // Playback & DOM refs
+  const playerShellRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const compareVideoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -96,6 +118,13 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
   const commentInputRef = useRef<HTMLInputElement | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const pendingSeekRef = useRef<number | null>(null);
+  const fsHideTimerRef = useRef<number | null>(null);
+  const fsControlsHoverRef = useRef(false);
+
+  const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [cssFullscreen, setCssFullscreen] = useState(false);
+  const [fsControlsVisible, setFsControlsVisible] = useState(true);
+  const isFullscreen = nativeFullscreen || cssFullscreen;
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -362,6 +391,167 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     setTool("cursor");
   }, []);
 
+  const clearFsHideTimer = useCallback(() => {
+    if (fsHideTimerRef.current !== null) {
+      window.clearTimeout(fsHideTimerRef.current);
+      fsHideTimerRef.current = null;
+    }
+  }, []);
+
+  const revealFsControls = useCallback(() => {
+    setFsControlsVisible(true);
+    clearFsHideTimer();
+    if (isFullscreen && playing && !isHyperframes && !drawBarOpen && !fsControlsHoverRef.current) {
+      fsHideTimerRef.current = window.setTimeout(() => {
+        if (!fsControlsHoverRef.current) {
+          setFsControlsVisible(false);
+        }
+      }, 2400);
+    }
+  }, [clearFsHideTimer, isFullscreen, playing, isHyperframes, drawBarOpen]);
+
+  useEffect(() => {
+    if (!isFullscreen || !playing || isHyperframes || drawBarOpen) {
+      clearFsHideTimer();
+      setFsControlsVisible(true);
+      return;
+    }
+    if (!fsControlsHoverRef.current) {
+      clearFsHideTimer();
+      fsHideTimerRef.current = window.setTimeout(() => {
+        if (!fsControlsHoverRef.current) {
+          setFsControlsVisible(false);
+        }
+      }, 2400);
+    }
+    return clearFsHideTimer;
+  }, [isFullscreen, playing, isHyperframes, drawBarOpen, clearFsHideTimer]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const shell = playerShellRef.current;
+      const active = Boolean(shell && getFullscreenElement() === shell);
+      setNativeFullscreen(active);
+      if (active) setCssFullscreen(false);
+      requestAnimationFrame(() => updateVideoRect());
+      window.setTimeout(() => updateVideoRect(), 120);
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+    };
+  }, [updateVideoRect]);
+
+  useEffect(() => {
+    if (!cssFullscreen) return;
+    requestAnimationFrame(() => updateVideoRect());
+  }, [cssFullscreen, updateVideoRect]);
+
+  useEffect(() => {
+    return () => {
+      const shell = playerShellRef.current;
+      const doc = document as FullscreenDocument;
+      if (shell && getFullscreenElement() === shell) {
+        try {
+          if (typeof doc.exitFullscreen === "function") {
+            void doc.exitFullscreen();
+          } else if (typeof doc.webkitExitFullscreen === "function") {
+            void Promise.resolve(doc.webkitExitFullscreen());
+          }
+        } catch {
+          // Ignore exit errors during unmount
+        }
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const vid = videoRef.current as WebkitVideoElement | null;
+    if (!vid) return;
+    const onWebkitBegin = () => {
+      setNativeFullscreen(true);
+      setCssFullscreen(false);
+    };
+    const onWebkitEnd = () => {
+      setNativeFullscreen(false);
+      requestAnimationFrame(() => updateVideoRect());
+    };
+    vid.addEventListener("webkitbeginfullscreen", onWebkitBegin);
+    vid.addEventListener("webkitendfullscreen", onWebkitEnd);
+    return () => {
+      vid.removeEventListener("webkitbeginfullscreen", onWebkitBegin);
+      vid.removeEventListener("webkitendfullscreen", onWebkitEnd);
+    };
+  }, [activeVersion?.id, isHyperframes, updateVideoRect]);
+
+  const toggleFullscreen = useCallback(async () => {
+    const shell = playerShellRef.current as FullscreenElement | null;
+    if (!shell) return;
+    const doc = document as FullscreenDocument;
+    const vid = videoRef.current as WebkitVideoElement | null;
+
+    if (getFullscreenElement()) {
+      setCssFullscreen(false);
+      try {
+        if (typeof doc.exitFullscreen === "function") {
+          await doc.exitFullscreen();
+        } else if (typeof doc.webkitExitFullscreen === "function") {
+          await Promise.resolve(doc.webkitExitFullscreen());
+        }
+      } catch {
+        // Ignore exit errors
+      }
+      return;
+    }
+
+    if (vid?.webkitDisplayingFullscreen && typeof vid.webkitExitFullscreen === "function") {
+      try {
+        vid.webkitExitFullscreen();
+      } catch {
+        // Ignore exit errors
+      }
+      return;
+    }
+
+    if (cssFullscreen) {
+      setCssFullscreen(false);
+      return;
+    }
+
+    const enterFallback = () => {
+      if (!isHyperframes && vid && typeof vid.webkitEnterFullscreen === "function") {
+        try {
+          vid.webkitEnterFullscreen();
+          return;
+        } catch {
+          // Fall through to in-viewport fullscreen
+        }
+      }
+      setCssFullscreen(true);
+    };
+
+    try {
+      if (typeof shell.requestFullscreen === "function") {
+        await shell.requestFullscreen();
+        return;
+      }
+      if (typeof shell.webkitRequestFullscreen === "function") {
+        await Promise.resolve(shell.webkitRequestFullscreen());
+        window.setTimeout(() => {
+          if (getFullscreenElement() !== shell) {
+            enterFallback();
+          }
+        }, 150);
+        return;
+      }
+    } catch {
+      // Fall back to iOS video fullscreen or in-viewport fullscreen if native Fullscreen API is unavailable or blocked.
+    }
+    enterFallback();
+  }, [cssFullscreen, isHyperframes]);
+
   // Frame.io keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -406,13 +596,21 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
         e.preventDefault();
         pauseVideo();
         seekTo((videoRef.current?.currentTime ?? currentTime) + 1);
-      } else if (e.key.toLowerCase() === "c") {
+      } else if (e.key.toLowerCase() === "c" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         pauseVideo();
-        commentInputRef.current?.focus();
-      } else if (e.key.toLowerCase() === "p") {
+        if (isFullscreen) {
+          void toggleFullscreen().then(() => {
+            window.setTimeout(() => commentInputRef.current?.focus(), 60);
+          });
+        } else {
+          commentInputRef.current?.focus();
+        }
+      } else if (e.key.toLowerCase() === "p" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        if (drawBarOpen) {
+        if (isFullscreen) {
+          void toggleFullscreen().then(() => openDrawBar("circle"));
+        } else if (drawBarOpen) {
           closeDrawBar();
         } else {
           openDrawBar("circle");
@@ -436,7 +634,15 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
       } else if (e.key.toLowerCase() === "m") {
         e.preventDefault();
         setMuted((m) => !m);
+      } else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        void toggleFullscreen();
       } else if (e.key === "Escape") {
+        if (cssFullscreen) {
+          e.preventDefault();
+          setCssFullscreen(false);
+          return;
+        }
         closeDrawBar();
         setRangeStart(null);
         setRangeEnd(null);
@@ -458,6 +664,9 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     drawBarOpen,
     openDrawBar,
     closeDrawBar,
+    toggleFullscreen,
+    isFullscreen,
+    cssFullscreen,
   ]);
 
   // Canvas drawing handlers
@@ -825,11 +1034,63 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
         </div>
       </div>
 
-      {/* Main Theater Stage — 100% clean, zero overlays blocking the frame */}
+      {/* Fullscreen-capable Player Shell (Stage + Timeline & Transport) */}
       <div
-        ref={stageRef}
-        className="relative flex min-h-[220px] flex-1 items-center justify-center overflow-hidden bg-black"
+        ref={playerShellRef}
+        data-vrp-fullscreen-shell=""
+        data-vrp-css-fullscreen={cssFullscreen ? "true" : undefined}
+        onPointerMove={() => {
+          if (isFullscreen && !isHyperframes) revealFsControls();
+        }}
+        className={cn(
+          "relative flex min-h-0 flex-1 flex-col bg-black",
+          cssFullscreen && "fixed inset-0 z-[9999]",
+          isFullscreen && !isHyperframes && !fsControlsVisible && "cursor-none",
+        )}
       >
+        {/* Subtle auto-hiding top bar in fullscreen */}
+        {isFullscreen && !isHyperframes ? (
+          <div
+            onPointerEnter={() => {
+              fsControlsHoverRef.current = true;
+              setFsControlsVisible(true);
+            }}
+            onPointerLeave={() => {
+              fsControlsHoverRef.current = false;
+              revealFsControls();
+            }}
+            className={cn(
+              "absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-2 bg-gradient-to-b from-black/80 via-black/40 to-transparent px-4 pb-6 pt-3 transition-opacity duration-200",
+              fsControlsVisible ? "opacity-100" : "pointer-events-none opacity-0",
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-sm font-medium text-white drop-shadow">{review.title}</span>
+              <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[11px] text-zinc-100 backdrop-blur-sm">
+                V{activeVersion.versionNumber}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="flex items-center gap-1.5 rounded-md bg-black/50 px-2.5 py-1 text-xs text-zinc-200 backdrop-blur-sm transition hover:bg-white/20 hover:text-white"
+              title="Exit fullscreen (Esc / F)"
+              aria-label="Exit fullscreen"
+            >
+              <Icon name="Minimize2" className="size-3.5" />
+              Exit
+            </button>
+          </div>
+        ) : null}
+
+        {/* Main Theater Stage — 100% clean, zero overlays blocking the frame */}
+        <div
+          ref={stageRef}
+          className={cn(
+            "relative flex min-h-[220px] flex-1 items-center justify-center overflow-hidden bg-black",
+            isFullscreen && !isHyperframes && "h-full min-h-0 w-full",
+          )}
+        >
         {isHyperframes ? (
           <iframe
             key={activeVersion.id}
@@ -837,6 +1098,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
             title={review.title}
             className="h-full w-full border-0 bg-black"
             allow="autoplay; fullscreen"
+            allowFullScreen
           />
         ) : (
           <>
@@ -892,7 +1154,12 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                     if (videoRef.current) e.currentTarget.currentTime = videoRef.current.currentTime;
                   }}
                 />
-                <span className="absolute left-3 top-3 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                <span
+                  className={cn(
+                    "absolute left-3 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-sky-300",
+                    isFullscreen ? "top-14" : "top-3",
+                  )}
+                >
                   V{compareVersion.versionNumber}
                 </span>
               </div>
@@ -900,7 +1167,12 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
 
             {compareVersion ? (
               <>
-                <span className="pointer-events-none absolute right-3 top-3 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200">
+                <span
+                  className={cn(
+                    "pointer-events-none absolute right-3 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200",
+                    isFullscreen ? "top-14" : "top-3",
+                  )}
+                >
                   V{activeVersion.versionNumber}
                 </span>
                 <div
@@ -942,12 +1214,35 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
           onPointerDown={handleCanvasPointerDown}
           onPointerMove={handleCanvasPointerMove}
           onPointerUp={handleCanvasPointerUp}
+          onDoubleClick={(e) => {
+            if (tool === "cursor" && !isHyperframes) {
+              e.preventDefault();
+              void toggleFullscreen();
+            }
+          }}
         />
-      </div>
+        </div>
 
-      {/* Frame.io-Style Timeline & Transport Controls */}
-      {!isHyperframes ? (
-        <div className="shrink-0 border-t border-white/10 bg-[#111318] px-3 pb-2 pt-2">
+        {/* Frame.io-Style Timeline & Transport Controls */}
+        {!isHyperframes ? (
+          <div
+            onPointerEnter={() => {
+              if (!isFullscreen) return;
+              fsControlsHoverRef.current = true;
+              setFsControlsVisible(true);
+            }}
+            onPointerLeave={() => {
+              if (!isFullscreen) return;
+              fsControlsHoverRef.current = false;
+              revealFsControls();
+            }}
+            className={cn(
+              isFullscreen
+                ? "absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/90 via-black/75 to-transparent px-4 pb-3 pt-8 transition-opacity duration-200"
+                : "shrink-0 border-t border-white/10 bg-[#111318] px-3 pb-2 pt-2",
+              isFullscreen && !fsControlsVisible && "pointer-events-none opacity-0",
+            )}
+          >
           {/* Interactive Scrubber with Comment Pins & Range Highlights */}
           <div
             ref={timelineRef}
@@ -1156,14 +1451,14 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
             <button
               type="button"
               onClick={() => setTimeMode((m) => TIME_MODES[(TIME_MODES.indexOf(m) + 1) % TIME_MODES.length])}
-              className="rounded px-1.5 py-0.5 font-mono text-[11px] text-zinc-200 hover:bg-white/10"
+              className="whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[11px] text-zinc-200 hover:bg-white/10"
               title="Click to switch time format (MM:SS / Seconds / Timecode)"
             >
               {formatDisplayTime(currentTime, timeMode, fps)}
               <span className="text-zinc-500"> / {formatDisplayTime(duration, timeMode, fps)}</span>
             </button>
 
-            <div className="flex items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1">
               {loopRange ? (
                 <button
                   type="button"
@@ -1175,15 +1470,38 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
                   Loop
                 </button>
               ) : null}
+              <button
+                type="button"
+                data-testid="review-fullscreen-toggle"
+                onClick={() => void toggleFullscreen()}
+                className="shrink-0 rounded p-1 text-zinc-300 hover:bg-white/10 hover:text-white"
+                title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+                aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+              >
+                <Icon name={isFullscreen ? "Minimize2" : "Maximize2"} className="size-3.5" />
+              </button>
             </div>
           </div>
         </div>
       ) : (
-        <div className="flex shrink-0 items-center justify-between border-t border-white/10 bg-[#111318] px-3 py-1.5 text-[11px] text-zinc-400">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-[#111318] px-3 py-1.5 text-[11px] text-zinc-400">
           <span>Live HyperFrames preview — no render needed</span>
-          <span className="text-[10px] text-zinc-500">Use Draw below to annotate frames</span>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] text-zinc-500">Use Draw below to annotate frames</span>
+            <button
+              type="button"
+              data-testid="review-fullscreen-toggle"
+              onClick={() => void toggleFullscreen()}
+              className="rounded p-1 text-zinc-300 hover:bg-white/10 hover:text-white"
+              title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+              aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+            >
+              <Icon name={isFullscreen ? "Minimize2" : "Maximize2"} className="size-3.5" />
+            </button>
+          </div>
         </div>
       )}
+      </div>
 
       {/* Frame.io-Style 2-Row Minimal Comment Composer (no floating video overlays!) */}
       <form
