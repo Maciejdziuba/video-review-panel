@@ -108,6 +108,102 @@ test("video-review-panel: submit V1+V2, stream Range 206, add drawing comment, s
     assert.equal(approved.status, "approved");
     assert.equal(approved.notifiedThread, true);
     assert.equal(sentMessages.length, 2);
+
+    // 7. Resolving V1 path returns the exact V1 versionId (not V2)
+    const resolvedV1 = await harness.behavior.callRpc("reviews_resolve_file", {
+      path: v1Path,
+      sourceKind: "host",
+      threadId: "thr_abc",
+    });
+    assert.equal(resolvedV1.reviewId, v1.reviewId);
+    assert.equal(resolvedV1.versionId, v1.versionId);
+  } finally {
+    await harness.lifecycle.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("video-review-panel: reviews_resolve_file keeps same-named files in different folders separate", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vrp-same-name-"));
+  const shot1 = path.join(tmpDir, "shot-1-dead-desk", "animated.mp4");
+  const shot2 = path.join(tmpDir, "shot-2-generic-slop", "animated.mp4");
+  const shot3 = path.join(tmpDir, "shot-3-premiere-hours", "animated.mp4");
+  const introA = path.join(tmpDir, "folder-a", "intro.mp4");
+  const introB = path.join(tmpDir, "folder-b", "intro.mp4");
+  for (const p of [shot1, shot2, shot3, introA, introB]) {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, Buffer.alloc(128, 0x11));
+  }
+
+  const { bb: room, harness } = createFakePluginHost({
+    pluginId: "video-review-panel",
+    sdk: {
+      threads: {
+        get: async ({ threadId }) => makeThreadResponse({ id: threadId, projectId: "proj_test" }),
+      },
+      environments: {
+        get: async () => ({ id: "env_1", hostId: "host_local", path: tmpDir }),
+      },
+    },
+  });
+
+  await plugin(room);
+
+  try {
+    const r1 = await harness.behavior.callRpc("reviews_resolve_file", {
+      path: shot1,
+      sourceKind: "host",
+      threadId: "thr_shots",
+    });
+    const r2 = await harness.behavior.callRpc("reviews_resolve_file", {
+      path: shot2,
+      sourceKind: "host",
+      threadId: "thr_shots",
+    });
+    const r3 = await harness.behavior.callRpc("reviews_resolve_file", {
+      path: shot3,
+      sourceKind: "host",
+      threadId: "thr_shots",
+    });
+
+    assert.notEqual(r1.reviewId, r2.reviewId);
+    assert.notEqual(r1.reviewId, r3.reviewId);
+    assert.notEqual(r2.reviewId, r3.reviewId);
+
+    const d1 = await harness.behavior.callRpc("reviews_get", { reviewId: r1.reviewId });
+    const d2 = await harness.behavior.callRpc("reviews_get", { reviewId: r2.reviewId });
+    const d3 = await harness.behavior.callRpc("reviews_get", { reviewId: r3.reviewId });
+    assert.equal(d1.title, "shot-1-dead-desk / animated");
+    assert.equal(d2.title, "shot-2-generic-slop / animated");
+    assert.equal(d3.title, "shot-3-premiere-hours / animated");
+    assert.equal(d1.versions.length, 1);
+    assert.equal(d2.versions.length, 1);
+    assert.equal(d3.versions.length, 1);
+
+    // Re-opening shot 1 returns shot 1's own review and version
+    const r1Again = await harness.behavior.callRpc("reviews_resolve_file", {
+      path: shot1,
+      sourceKind: "host",
+      threadId: "thr_shots",
+    });
+    assert.deepEqual(r1Again, r1);
+
+    // Non-generic colliding filename in different folders also stays separate
+    const a = await harness.behavior.callRpc("reviews_resolve_file", {
+      path: introA,
+      sourceKind: "host",
+      threadId: "thr_shots",
+    });
+    const b = await harness.behavior.callRpc("reviews_resolve_file", {
+      path: introB,
+      sourceKind: "host",
+      threadId: "thr_shots",
+    });
+    assert.notEqual(a.reviewId, b.reviewId);
+    const da = await harness.behavior.callRpc("reviews_get", { reviewId: a.reviewId });
+    const db = await harness.behavior.callRpc("reviews_get", { reviewId: b.reviewId });
+    assert.equal(da.title, "intro");
+    assert.equal(db.title, "folder-b / intro");
   } finally {
     await harness.lifecycle.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });

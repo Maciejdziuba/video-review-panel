@@ -35,6 +35,7 @@ import {
 
 interface ReviewPlayerProps {
   reviewId: string;
+  initialVersionId?: string | null;
   onBack?: () => void;
   compact?: boolean;
 }
@@ -98,14 +99,14 @@ function getFullscreenElement(): Element | null {
   return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
 }
 
-export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
+export function ReviewPlayer({ reviewId, initialVersionId, onBack }: ReviewPlayerProps) {
   const rpc = useRpc<typeof rpcContract>();
 
   const [review, setReview] = useState<ReviewDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
+  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(initialVersionId ?? null);
   const [compareVersionId, setCompareVersionId] = useState<string | null>(null);
   const [compareSplit, setCompareSplit] = useState(50);
 
@@ -161,6 +162,11 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
   const [showResolved, setShowResolved] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
+  useEffect(() => {
+    setSelectedVersionId(initialVersionId ?? null);
+    setCompareVersionId(null);
+  }, [reviewId, initialVersionId]);
+
   const loadReview = useCallback(async () => {
     try {
       const detail = await rpc.call("reviews_get", { reviewId });
@@ -168,6 +174,9 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
       setError(null);
       setSelectedVersionId((prev) => {
         if (prev && detail.versions.some((v) => v.id === prev)) return prev;
+        if (initialVersionId && detail.versions.some((v) => v.id === initialVersionId)) {
+          return initialVersionId;
+        }
         return detail.versions[detail.versions.length - 1]?.id ?? null;
       });
     } catch (err) {
@@ -175,7 +184,7 @@ export function ReviewPlayer({ reviewId, onBack }: ReviewPlayerProps) {
     } finally {
       setLoading(false);
     }
-  }, [rpc, reviewId]);
+  }, [rpc, reviewId, initialVersionId]);
 
   useEffect(() => {
     setLoading(true);

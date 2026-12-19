@@ -289,22 +289,30 @@ function ReviewDirectiveCard({ attributes, source }: PluginMessageDirectiveProps
  */
 function VideoFileOpener({ path, source, Original }: PluginFileOpenerProps) {
   const rpc = useRpc<typeof rpcContract>();
-  const [reviewId, setReviewId] = useState<string | null>(null);
+  const [resolved, setResolved] = useState<{ reviewId: string; versionId: string } | null>(null);
   const [fallback, setFallback] = useState(false);
+
+  const sourceKind = source.kind;
+  const threadId = source.threadId ?? null;
+  const environmentId = source.environmentId ?? null;
+  const projectId = source.projectId ?? null;
+  const hostId = source.experimental_hostId ?? null;
 
   useEffect(() => {
     let cancelled = false;
+    setResolved(null);
+    setFallback(false);
     rpc
       .call("reviews_resolve_file", {
         path,
-        sourceKind: source.kind,
-        threadId: source.threadId ?? null,
-        environmentId: source.environmentId ?? null,
-        projectId: source.projectId ?? null,
-        hostId: source.experimental_hostId ?? null,
+        sourceKind,
+        threadId,
+        environmentId,
+        projectId,
+        hostId,
       })
       .then((res) => {
-        if (!cancelled) setReviewId(res.reviewId);
+        if (!cancelled) setResolved({ reviewId: res.reviewId, versionId: res.versionId });
       })
       .catch(() => {
         if (!cancelled) setFallback(true);
@@ -312,17 +320,17 @@ function VideoFileOpener({ path, source, Original }: PluginFileOpenerProps) {
     return () => {
       cancelled = true;
     };
-  }, [rpc, path, source]);
+  }, [rpc, path, sourceKind, threadId, environmentId, projectId, hostId]);
 
   if (fallback) return <Original />;
-  if (!reviewId) {
+  if (!resolved) {
     return (
       <div className="flex h-full items-center justify-center bg-[#0c0d10] text-xs text-zinc-400">
         Opening video review…
       </div>
     );
   }
-  return <ReviewPlayer reviewId={reviewId} />;
+  return <ReviewPlayer reviewId={resolved.reviewId} initialVersionId={resolved.versionId} />;
 }
 
 /**

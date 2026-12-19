@@ -82,6 +82,7 @@ export const rpcContract = defineRpcContract({
     }),
     output: z.object({
       reviewId: z.string(),
+      versionId: z.string(),
     }),
   },
   versions_update_meta: {
@@ -220,7 +221,39 @@ function mimeForVideoPath(filePath: string): string {
   return "application/octet-stream";
 }
 
-function deriveTitleFromSource(sourcePath: string): string {
+const GENERIC_FILE_TITLES = new Set([
+  "animated",
+  "clip",
+  "cut",
+  "draft",
+  "export",
+  "final",
+  "index",
+  "movie",
+  "out",
+  "output",
+  "preview",
+  "recording",
+  "render",
+  "scene",
+  "video",
+]);
+
+const GENERIC_PARENT_DIRS = new Set([
+  "",
+  ".",
+  "..",
+  "/",
+  "desktop",
+  "documents",
+  "downloads",
+  "home",
+  "tmp",
+  "users",
+  "var",
+]);
+
+function deriveTitleFromSource(sourcePath: string, includeParent = false): string {
   if (/^https?:\/\//i.test(sourcePath)) {
     try {
       const u = new URL(sourcePath);
@@ -231,8 +264,19 @@ function deriveTitleFromSource(sourcePath: string): string {
       return "Video Review";
     }
   }
-  const base = path.basename(sourcePath.replace(/\/+$/, ""));
-  return base ? base.replace(/\.[a-z0-9]{2,5}$/i, "") : "Video Review";
+  const cleaned = sourcePath.replace(/\/+$/, "");
+  const base = path.basename(cleaned);
+  const stem = base ? base.replace(/\.[a-z0-9]{2,5}$/i, "") : "";
+  if (!stem) return "Video Review";
+
+  const shouldQualify = includeParent || GENERIC_FILE_TITLES.has(stem.toLowerCase());
+  if (shouldQualify) {
+    const parent = path.basename(path.dirname(cleaned));
+    if (parent && !GENERIC_PARENT_DIRS.has(parent.toLowerCase())) {
+      return `${parent} / ${stem}`;
+    }
+  }
+  return stem;
 }
 
 function parseDrawings(raw: string): DrawingStroke[] {
@@ -505,6 +549,7 @@ export default async function plugin(room: RoomPluginApi) {
     versionLabel?: string;
     notes?: string;
     fps?: number;
+    reuseByTitle?: boolean;
   }) {
     const now = new Date().toISOString();
     const resolvedHost =
@@ -532,7 +577,7 @@ export default async function plugin(room: RoomPluginApi) {
     if (reviewId) {
       const existing = db.prepare("SELECT id FROM reviews WHERE id = ?").get(reviewId);
       if (!existing) throw new Error(`Review not found: ${reviewId}`);
-    } else if (params.threadId) {
+    } else if (params.reuseByTitle !== false && params.threadId) {
       // Reuse existing review on same thread with identical title so V2 stacks automatically.
       const match = db
         .prepare("SELECT id FROM reviews WHERE thread_id = ? AND lower(title) = lower(?) LIMIT 1")
@@ -732,8 +777,8 @@ export default async function plugin(room: RoomPluginApi) {
         }
       }
       const existing = db
-        .prepare("SELECT review_id FROM versions WHERE source_path = ? ORDER BY created_at DESC LIMIT 1")
-        .get(fullPath) as { review_id: string } | undefined;
+        .prepare("SELECT id, review_id FROM versions WHERE source_path = ? ORDER BY created_at DESC LIMIT 1")
+        .get(fullPath) as { id: string; review_id: string } | undefined;
       if (existing) {
         // If opened from a thread and review had no threadId yet, link it so Send Feedback works.
         if (input.threadId) {
@@ -742,16 +787,27 @@ export default async function plugin(room: RoomPluginApi) {
             existing.review_id,
           );
         }
-        return { reviewId: existing.review_id };
+        return { reviewId: existing.review_id, versionId: existing.id };
+      }
+      let title = deriveTitleFromSource(fullPath);
+      if (input.threadId) {
+        const collision = db
+          .prepare("SELECT id FROM reviews WHERE thread_id = ? AND lower(title) = lower(?) LIMIT 1")
+          .get(input.threadId, title);
+        if (collision) {
+          title = deriveTitleFromSource(fullPath, true);
+        }
       }
       const created = await submitVersion({
         sourcePath: fullPath,
         sourceKind: "file",
+        title,
         threadId: input.threadId ?? null,
         projectId: input.projectId ?? null,
         hostId,
+        reuseByTitle: false,
       });
-      return { reviewId: created.reviewId };
+      return { reviewId: created.reviewId, versionId: created.versionId };
     },
 
     versions_update_meta: ({ versionId, durationSec, fps }) => {
