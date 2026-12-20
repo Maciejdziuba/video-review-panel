@@ -1351,22 +1351,6 @@ export function ReviewPlayer({ reviewId, initialVersionId, onBack }: ReviewPlaye
               </button>
               <button
                 type="button"
-                onClick={() => stepFrames(-1)}
-                className="rounded px-1.5 py-0.5 font-mono text-[10px] hover:bg-white/10 hover:text-white"
-                title="Previous frame (←)"
-              >
-                -1f
-              </button>
-              <button
-                type="button"
-                onClick={() => stepFrames(1)}
-                className="rounded px-1.5 py-0.5 font-mono text-[10px] hover:bg-white/10 hover:text-white"
-                title="Next frame (→)"
-              >
-                +1f
-              </button>
-              <button
-                type="button"
                 onClick={() => setSpeedIdx((i) => (i + 1) % SPEEDS.length)}
                 className="rounded px-1.5 py-0.5 font-mono text-[10px] hover:bg-white/10 hover:text-white"
                 title="Playback speed"
